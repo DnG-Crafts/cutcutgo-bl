@@ -1,5 +1,17 @@
 # cutcutgo-bl: an open-source bootloader for Cricut Maker 3, Explore 3 and the original Maker
 
+<br>
+
+> [!WARNING]
+> **Irreversible Change - No Return to Official Firmware**
+>
+> Flashing this bootloader completely erases the original Cricut firmware from the PIC32 microcontroller. <br>
+> This process is **permanent and irreversible**-once flashed, you cannot return to the official Cricut ecosystem or restore factory software.
+>
+> Proceed only if you understand that your hardware will no longer work with official Cricut software or support, and that you flash at your own risk.
+
+<br>
+
 ## Bootloader features
 
 This bootloader lets you flash [custom firmware](https://github.com/DnG-Crafts/cutcutgo) to the Cricut Maker 3, Explore 3 or original Maker over USB. When it runs, it appears on the computer as a mass-storage drive, and you drag and drop a compatible firmware file (UF2 format) onto it.
