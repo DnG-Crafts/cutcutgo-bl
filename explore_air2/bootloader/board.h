@@ -1,7 +1,7 @@
 /*
  * CutcutGo bootloader, Cricut Explore Air 2 (main board HLM-84-102, PIC24FJ128GB106).
  *
- * Pins found on the bench on 2026-12-06. Buttons are active low with pull-ups on the board; LEDs are active high.
+ * Buttons are active low with pull-ups on the board; LEDs are active high.
  */
 #ifndef BOARD_H
 #define BOARD_H

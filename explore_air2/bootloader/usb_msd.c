@@ -5,6 +5,7 @@
  * EP0 control, EP1 bulk IN + OUT.
  */
 #include <xc.h>
+#include <stdbool.h>
 #include <string.h>
 #include "board.h"
 #include "disk.h"
@@ -41,6 +42,7 @@ static const uint8_t *ctl_ptr;
 static uint16_t ctl_left;
 static uint8_t  ctl_zlp, ctl_tog, pend_addr, configured;
 static uint8_t  str_buf[64];
+static bool     sof_have;                           /* clock trim, below: a reference frame is held */
 
 static void ep0_out_arm(void)
 {
@@ -92,7 +94,7 @@ static uint8_t make_string(const char *s)
 /* ---------- mass storage ---------- */
 enum { MSD_CBW, MSD_DIN, MSD_DOUT, MSD_CSW };
 enum { K_BUF, K_READ, K_WRITE, K_DISCARD };
-static uint8_t  msd_state, kind, ep1_in_tog;
+static uint8_t  msd_state, kind, ep1_in_tog, ep1_out_tog;
 static uint8_t  sector[512];
 static uint16_t sec_pos, sec_len;
 static uint32_t tag, host_len, done_len, lba;
@@ -111,7 +113,8 @@ static void put_be32(uint8_t *p, uint32_t v)
 static void ep1_out_arm(void)
 {
     bdt[1][0].adr = (uint16_t)ep1_out;
-    bdt[1][0].stat = BD_UOWN | 64u;
+    /* Toggle checked: a packet the PC repeats because it missed our ACK is dropped, not stored twice. */
+    bdt[1][0].stat = BD_UOWN | BD_DTSEN | (ep1_out_tog ? BD_DTS : 0u) | 64u;
 }
 
 static void ep1_send(const uint8_t *p, uint16_t n)
@@ -183,7 +186,7 @@ static void scsi(const uint8_t *cb, uint8_t dir_in)
         sector[1] = 0x80; sector[2] = 0x02; sector[3] = 0x02; sector[4] = 31;
         memcpy(sector + 8, "CutcutGo", 8);
         memcpy(sector + 16, "Explore Air 2 BL", 16);
-        memcpy(sector + 32, "1.0 ", 4);
+        memcpy(sector + 32, "1.1 ", 4);
         respond(36); return;
     case 0x1A: sector[0] = 3; respond(4); return;  /* MODE SENSE(6) */
     case 0x5A: sector[1] = 6; respond(8); return;  /* MODE SENSE(10) */
@@ -220,6 +223,7 @@ static void scsi(const uint8_t *cb, uint8_t dir_in)
 static void ep1_out_done(void)
 {
     uint16_t n = bdt[1][0].stat & 0x3FFu;
+    ep1_out_tog ^= 1u;
     if (msd_state == MSD_CBW)
     {
         if ((n == 31u) && (ep1_out[0] == 'U') && (ep1_out[1] == 'S') && (ep1_out[2] == 'B') && (ep1_out[3] == 'C'))
@@ -259,7 +263,9 @@ static void msd_reset(void)
 {
     msd_state = MSD_CBW;
     ep1_in_tog = 0;
+    ep1_out_tog = 0;
     bdt[1][1].stat = 0;
+    bdt[1][0].stat = 0;
     ep1_out_arm();
 }
 
@@ -304,6 +310,11 @@ static void handle_setup(const uint8_t *s)
             if (((rt & 0x1Fu) == 2u) && ((idx & 0x0Fu) == 1u))
             {
                 if (idx & 0x80u) { ep1_in_tog = 0; }
+                else
+                {
+                    ep1_out_tog = 0;
+                    if (bdt[1][0].stat & BD_UOWN) { bdt[1][0].stat = 0; ep1_out_arm(); }
+                }
             }
             ep0_status_in(); return;
         case 3: case 11: ep0_status_in(); return;
@@ -328,38 +339,57 @@ static void usb_bus_reset(void)
     configured = 0;
     pend_addr = 0;
     ctl_ptr = 0;
+    sof_have = false;
 }
 
-/* ---------- FRC trim from start-of-frame (no crystal on this board) ---------- */
-static uint16_t sof_last, sof_frm;
-static uint32_t sof_sum;
-static uint8_t  sof_n, sof_seen;
+/* ---------- FRC trim from start-of-frame (no crystal on this board) ----------
+ * Frames are seen by polling, so one seen right after a flash write is seen late. Only frames seen
+ * within 30 us are used, and the time between two of them is divided by the frames that went by
+ * (frame numbers), so it doesn't matter how many were missed in between. Using late ones made the
+ * clock look slow: it was sped up all through an upload until USB failed (Windows error 0x800703EE).
+ * Timer2/3 (32 bits) keeps counting while a flash write holds the CPU. */
+#define SOF_FRESH   480u                            /* 30 us at Fcy 16 MHz */
+static uint32_t sof_poll_t, sof_t0;
+static uint16_t sof_f0;
 static int8_t   tun;
 
-static void sof_tick(void)
+static uint32_t time_now(void)
 {
-    int32_t err;
-    uint16_t t = TMR2;
-    uint16_t f = (uint16_t)(U1FRML | ((uint16_t)U1FRMH << 8)) & 0x7FFu;   /* frame number */
-    /* Only a gap of exactly one frame is measured: while the CPU was busy (flash writes,
-     * long loops) frames go by unseen and TMR2 may wrap, which would pull the trim off. */
-    if (!sof_seen || (((uint16_t)(f - sof_frm) & 0x7FFu) != 1u))
-    { sof_seen = 1; sof_last = t; sof_frm = f; return; }
-    sof_frm = f;
-    sof_sum += (uint16_t)(t - sof_last);
-    sof_last = t;
-    if (++sof_n < 64u) { return; }
-    err = (int32_t)sof_sum - 1024000L;              /* 64 ms at Fcy 16 MHz */
-    if ((err > 1500) && (tun > -32)) { tun--; }
-    else if ((err < -1500) && (tun < 31)) { tun++; }
-    OSCTUN = (uint16_t)tun & 0x3Fu;
-    sof_sum = 0;
-    sof_n = 0;
+    uint16_t lo = TMR2;                             /* latches the high half in TMR3HLD */
+    return ((uint32_t)TMR3HLD << 16) | lo;
+}
+
+static void sof_tick(bool new_frame)                /* every poll */
+{
+    uint32_t t = time_now(), dt;
+    int32_t  err, lim;
+    uint16_t f, n;
+    bool fresh = (t - sof_poll_t) < SOF_FRESH;
+    sof_poll_t = t;
+    if (!new_frame || !fresh) { return; }
+    f = (uint16_t)(U1FRML | ((uint16_t)U1FRMH << 8)) & 0x7FFu;   /* frame number */
+    if (sof_have)
+    {
+        dt = t - sof_t0;
+        n = (f - sof_f0) & 0x7FFu;
+        if (dt < 16000000UL)                        /* 1 s: the frame number wraps after 2 */
+        {
+            if (n < 64u) { return; }
+            err = (int32_t)dt - (int32_t)n * 16000L;
+            lim = (int32_t)n * 34L;                 /* 0.21 %: just over half a step of 0.375 % */
+            if ((err > lim) && (tun > -32)) { tun--; }
+            else if ((err < -lim) && (tun < 31)) { tun++; }
+            OSCTUN = (uint16_t)tun & 0x3Fu;
+        }
+    }
+    sof_have = true; sof_t0 = t; sof_f0 = f;
 }
 
 void usb_msd_init(void)
 {
-    T2CON = 0; PR2 = 0xFFFF; TMR2 = 0; T2CON = 0x8000;   /* Fcy, for the SOF trim */
+    T2CON = 0; T3CON = 0;                           /* Timer2/3 at Fcy, for the SOF trim */
+    PR2 = 0xFFFF; PR3 = 0xFFFF; TMR3HLD = 0; TMR2 = 0;
+    T2CON = 0x8008;
     U1PWRCbits.USBPWR = 1;
     U1CNFG1 = 0;
     U1CNFG2 = 0;
@@ -384,9 +414,10 @@ void usb_msd_poll(void)
 {
     uint16_t ir = U1IR;
 
+    sof_tick((ir & 0x0004u) != 0u);
     if (ir & 0x0001u) { usb_bus_reset(); U1IR = 0x0001u; return; }
     if (ir & 0x0002u) { U1EIR = 0xFFFFu; U1IR = 0x0002u; }
-    if (ir & 0x0004u) { sof_tick(); U1IR = 0x0004u; }
+    if (ir & 0x0004u) { U1IR = 0x0004u; }
     if (ir & 0x0010u) { U1IR = 0x0010u; }
     if (ir & 0x0020u) { U1IR = 0x0020u; }
     if (ir & 0x0080u) { U1EP0bits.EPSTALL = 0; U1IR = 0x0080u; }
