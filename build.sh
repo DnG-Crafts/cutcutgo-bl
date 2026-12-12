@@ -3,12 +3,38 @@
 # Usage (Git Bash):
 #   ./build.sh          Maker 3 / Explore 3 (PIC32MK1024MCF100) -> build/cutcutgo_bl_pic32mk1024mcf100.hex
 #   ./build.sh maker    original Cricut Maker (PIC32MX470F512L)  -> build/cutcutgo_bl_pic32mx470f512l.hex
-# Override tool locations with XC32_DIR / DFP_DIR if yours differ.
+#   ./build.sh ea2      Explore Air 2, both of its chips:
+#                         bootloader, PIC24FJ128GB106 -> build/cutcutgo_bl_pic24fj128gb106.hex
+#                         second chip, PIC16LF1823    -> build/cutcutgo_ea2_u101_pic16lf1823.hex
+# Override tool locations with XC32_DIR / DFP_DIR (ea2: XC16_DIR, XC8_DIR / PIC16_DFP_DIR) if yours differ.
 set -euo pipefail
 
 BOARD="${1:-maker3}"
 PACKS="/c/Program Files/Microchip/MPLABX/v6.20/packs/Microchip"
 XC32_DIR="${XC32_DIR:-/c/Program Files/Microchip/xc32/v5.10}"
+
+build_ea2() {
+  local xc16="${XC16_DIR:-/c/Program Files/Microchip/xc16/v2.10}"
+  local xc8="${XC8_DIR:-/c/Program Files/Microchip/xc8/v4.00}"
+  local dfp="${PIC16_DFP_DIR:-$PACKS/PIC12-16F1xxx_DFP/1.7.242}"
+  local root; root="$(cd "$(dirname "$0")" && pwd)"
+  local bl=cutcutgo_bl_pic24fj128gb106 u101=cutcutgo_ea2_u101_pic16lf1823
+  mkdir -p "$root/build/ea2" "$root/build/u101"
+
+  # Bootloader (XC16)
+  cd "$root/explore_air2/bootloader"
+  python gen_gld.py "$xc16/support/PIC24F/gld/p24FJ128GB106.gld" ../../build/ea2
+  "$xc16/bin/xc16-gcc" -mcpu=24FJ128GB106 -O1 -Wall -std=gnu99 -I. -o ../../build/$bl.elf main.c usb_msd.c disk.c \
+    -Wl,--script=../../build/ea2/bl.gld,--heap=0,--no-ivt,-Map=../../build/$bl.map,--report-mem
+  "$xc16/bin/xc16-bin2hex" ../../build/$bl.elf
+
+  # Second chip: encoder counter and front-panel LEDs (XC8; it writes its work files where it runs)
+  cd "$root/build/u101"
+  "$xc8/bin/xc8-cc" -mcpu=16LF1823 "-mdfp=$(cygpath -m "$dfp")/xc8" -O2 -o u101.elf ../../explore_air2/u101/u101.c
+  cp u101.hex ../$u101.hex
+  echo "HEX $root/build/$bl.hex"
+  echo "HEX $root/build/$u101.hex"
+}
 case "$BOARD" in
   maker3|explore3)
     DFP_DIR="${DFP_DIR:-$PACKS/PIC32MK-MC_DFP/1.11.151}"
@@ -18,7 +44,8 @@ case "$BOARD" in
     DFP_DIR="${DFP_DIR:-$PACKS/PIC32MX_DFP/1.5.259}"
     CPU=32MX470F512L; CFG_NAME=pic32mx470_curiosity; LD=p32MX470F512H.ld   # as in virtualabs/cutcutgo-bl
     NAME="cutcutgo_bl_pic32mx470f512l" ;;
-  *) echo "usage: $0 [maker3|explore3|maker]" >&2; exit 1 ;;
+  ea2|explore_air2) build_ea2; exit 0 ;;
+  *) echo "usage: $0 [maker3|explore3|maker|ea2]" >&2; exit 1 ;;
 esac
 CC="$XC32_DIR/bin/xc32-gcc"
 BIN2HEX="$XC32_DIR/bin/xc32-bin2hex"

@@ -1,11 +1,11 @@
-# cutcutgo-bl: an open-source bootloader for Cricut Maker 3, Explore 3 and the original Maker
+# cutcutgo-bl: an open-source bootloader for Cricut Maker 3, Explore 3, Explore Air 2 and the original Maker
 
 <br>
 
 > [!WARNING]
 > **Irreversible Change - No Return to Official Firmware**
 >
-> Flashing this bootloader completely erases the original Cricut firmware from the PIC32 microcontroller. <br>
+> Flashing this bootloader completely erases the original Cricut firmware from the microcontroller (on the Explore Air 2, from both of its microcontrollers). <br>
 > This process is **permanent and irreversible**-once flashed, you cannot return to the official Cricut ecosystem or restore factory software.
 >
 > Proceed only if you understand that your hardware will no longer work with official Cricut software or support, and that you flash at your own risk.
@@ -14,13 +14,13 @@
 
 ## Bootloader features
 
-This bootloader lets you flash [custom firmware](https://github.com/DnG-Crafts/cutcutgo) to the Cricut Maker 3, Explore 3 or original Maker over USB. When it runs, it appears on the computer as a mass-storage drive, and you drag and drop a compatible firmware file (UF2 format) onto it.
+This bootloader lets you flash [custom firmware](https://github.com/DnG-Crafts/cutcutgo) to the Cricut Maker 3, Explore 3, Explore Air 2 or original Maker over USB. When it runs, it appears on the computer as a mass-storage drive, and you drag and drop a compatible firmware file (UF2 format) onto it.
 
 When no application is installed, the bootloader starts the drive automatically and waits for a UF2 file.
 
 Only UF2 firmware files are supported.
 
-This branch is a port to the **Cricut Maker 3** (main board SCM-84-100-X7, **PIC32MK1024MCF100**) and **Cricut Explore 3** (main board VLD-84-100-X5, **PIC32MK1024MCF100**). It is built and tested on those machines. The same source also builds the bootloader for the original **Cricut Maker** (PIC32MX470F512L), tested on that machine: see [Original Cricut Maker build](#original-cricut-maker-build). The original project is [virtualabs/cutcutgo-bl](https://github.com/virtualabs/cutcutgo-bl).
+This branch is a port to the **Cricut Maker 3** (main board SCM-84-100-X7, **PIC32MK1024MCF100**) and **Cricut Explore 3** (main board VLD-84-100-X5, **PIC32MK1024MCF100**). It is built and tested on those machines. The same source also builds the bootloader for the original **Cricut Maker** (PIC32MX470F512L), tested on that machine: see [Original Cricut Maker build](#original-cricut-maker-build). The **Cricut Explore Air 2** uses different chips and has its own bootloader here, plus firmware for its second chip: see [Cricut Explore Air 2](#cricut-explore-air-2). The original project is [virtualabs/cutcutgo-bl](https://github.com/virtualabs/cutcutgo-bl).
 
 ## Using it on the Maker 3 or Explore 3
 
@@ -46,9 +46,9 @@ Two ways, both producing a `.hex` file that you program into the chip with a PIC
 
 - **Command line:** `./build.sh` (Git Bash). Needs XC32 (tested with v5.10) and the `PIC32MK-MC_DFP` pack (tested with 1.11.151). Set `XC32_DIR` and `DFP_DIR` if they are not in the default MPLAB X locations. The output is `build/cutcutgo_bl_pic32mk1024mcf100.hex`.
 - **Original Cricut Maker:** `./build.sh maker` (needs the `PIC32MX_DFP` pack, tested with 1.5.259). The output is `build/cutcutgo_bl_pic32mx470f512l.hex`.
+- **Explore Air 2, both chips:** `./build.sh ea2` (needs XC16, tested with v2.10; XC8, tested with v4.00; the `PIC12-16F1xxx_DFP` pack, tested with 1.7.242; and Python 3). The outputs are `build/cutcutgo_bl_pic24fj128gb106.hex` and `build/cutcutgo_ea2_u101_pic16lf1823.hex`.
 - **MPLAB X:** open the `cutcutgo_bl.X` project. The GitHub Actions workflow (`.github/workflows/build.yml`) builds it the same way and publishes the hex as a pre-release named `latest`.
 
-`tools/hex2uf2.py` converts an application `.hex` into a `.uf2` the bootloader accepts. Add `--maker` to make one for the original Maker build.
 
 ## Application requirements
 
@@ -115,6 +115,76 @@ USB uses the USB1 module (D1+/D1-, pins 57/56), with VBUS sensing on pin 54. On 
 | LEDs (active high) | Power ring white RF4, red RF5, blue RE4; Logo RB11; Pause RB10; Load/Unload RF13 |
 
 The original Maker build is **tested on an original Maker**: it has flashed every cutcutgo build for that machine (`build_maker/cutcutgo_maker.uf2` in the firmware repository). The MPLAB X project and the GitHub Actions workflow build only the Maker 3 / Explore 3 version; build the original Maker version with `./build.sh maker`.
+
+## Cricut Explore Air 2
+
+The Explore Air 2 (main board HLM-84-102) has **two chips to program**, both with a PIC programmer (done here with a PICkit 3 and MPLAB IPE):
+
+| Chip | Part | File | Job |
+|---|---|---|---|
+| U1 | **PIC24FJ128GB106** | `cutcutgo_bl_pic24fj128gb106.hex` | This bootloader; later also runs CutcutGo |
+| U101 | **PIC16LF1823** | `cutcutgo_ea2_u101_pic16lf1823.hex` | Counts the X/Y encoders and drives the white and red Power ring lights and the Load light |
+
+CutcutGo needs both: without the U101 firmware X and Y do not move. Programming a chip erases Cricut's firmware in it for good.
+
+Both files are tested: they are the ones running in the development machine.
+
+### 1. Program U1 (bootloader)
+
+Header P301 is U1's programming header.
+
+| P301 pin | Signal | U1 pin |
+|---|---|---|
+| 1 | MCLR / VPP | 7 |
+| 2 | 3.3 V | 10 |
+| 3 | GND | |
+| 4 | PGED1 (data) | 16 |
+| 5 | PGEC1 (clock) | 15 |
+
+1. Power the board from its own supply. In IPE leave "Power target circuit from tool" off.
+2. Choose PIC24FJ128GB106, load the hex file, and press Program.
+3. Disconnect the programmer and replug the USB cable. Hold **Power** for about 1 s: with no firmware installed, the bootloader then shows its drive.
+
+### 2. Program U101 (second chip)
+
+Header P101 is U101's programming header.
+
+| Signal | U101 pin |
+|---|---|
+| MCLR / VPP | 4 |
+| 3.3 V | 1 |
+| GND | 14 |
+| ICSPDAT (data) | 13 |
+| ICSPCLK (clock) | 12 |
+
+> [!CAUTION]
+> U101 is the low-voltage (LF) part: **never put more than 3.3 V on its supply.** A programmer set to 5 V will destroy it.
+
+1. Program U1 first. U101 only runs while U1 switches it on, and the bootloader does that: put the machine in update mode and leave it there.
+2. In IPE choose PIC16LF1823, leave "Power target circuit from tool" off, load the hex file, and press Program.
+
+### 3. Install CutcutGo
+
+Copy `cutcutgo_ea2.uf2` (from the firmware repository) onto the bootloader's drive, then hold **Power** for about 1 s.
+
+| Action | How |
+|---|---|
+| Power on | Hold **Power** for about 1 s. |
+| Enter update mode | With the machine off, hold **Pause** and press **Power** until the ring turns red. It also starts by itself when no firmware is installed. |
+
+If the copy stops partway, copy the file again: the drive stays until a complete firmware has been written.
+
+### Technical details
+
+| Item | Explore Air 2 |
+|---|---|
+| Clock | No crystal: the internal 8 MHz oscillator, trimmed against USB, with the 96 MHz PLL (CPU 32 MHz) |
+| UF2 family ID | `0x45413250` ("EA2P") |
+| Application | starts at program address `0x2000`, with a jump table for the interrupt vectors; see `gen_gld.py` |
+| Buttons (active low) | Power RF3, Pause RB12, Go (C logo) RB13, Load/Unload RC12 |
+| U1 to U101 | I2C, U101 at address `0x30`, SCL RE6, SDA RE7; RG7 high switches U101 on, RG8 high powers the encoders |
+
+
 
 ## Download Boolloader
 The latest pre-compiled compatible bootloader is available on this [Release page](https://github.com/DnG-Crafts/cutcutgo-bl/releases)
